@@ -79,9 +79,8 @@ public class ScheduleService {
                 .getCompanySettings().getGeneralPreferences().getTimeZone());
         boolean isStale = false;
         if (workOrdersPage.getTotalElements() >= limit && workOrdersPage.getContent().stream().allMatch(workOrder -> workOrder.getFirstTimeToReact() == null)) {
-            isStale = true;
-            schedule.setDisabled(true);
-            scheduleRepository.save(schedule);
+            // Synergia: no se desactiva el PM aunque sus últimas OTs no se hayan abierto (antes: setDisabled(true))
+            log.info("Schedule {}: últimas OTs sin abrir; se mantiene activo", schedule.getId());
         }
 
         boolean shouldSchedule =
@@ -114,11 +113,12 @@ public class ScheduleService {
                     int minute = cal.get(Calendar.MINUTE);
 
                     switch (schedule.getRecurrenceType()) {
-                        case DAILY:
-                            scheduleBuilder = SimpleScheduleBuilder.simpleSchedule()
-                                    .withIntervalInHours(24 * schedule.getFrequency())
-                                    .repeatForever()
-                                    .withMisfireHandlingInstructionNextWithRemainingCount();
+                        case DAILY: // Synergia: calendario en días, misma hora local todo el año (sin deriva por horario de verano)
+                            scheduleBuilder = CalendarIntervalScheduleBuilder.calendarIntervalSchedule()
+                                    .withIntervalInDays(schedule.getFrequency())
+                                    .inTimeZone(timeZone)
+                                    .withMisfireHandlingInstructionFireAndProceed()
+                                    .preserveHourOfDayAcrossDaylightSavings(true);
                             break;
 
                         case WEEKLY:
@@ -142,16 +142,18 @@ public class ScheduleService {
                             // The cron will fire every week on specified days, but the job will check frequency
                             break;
 
-                        case MONTHLY:
+                        case MONTHLY: // Synergia: frecuencia en MESES naturales (1 = mensual, 3 = trimestral, 6 = semestral)
                             scheduleBuilder = CalendarIntervalScheduleBuilder.calendarIntervalSchedule()
-                                    .withIntervalInDays(schedule.getFrequency())
+                                    .withIntervalInMonths(schedule.getFrequency())
+                                    .inTimeZone(timeZone)
                                     .withMisfireHandlingInstructionFireAndProceed()
                                     .preserveHourOfDayAcrossDaylightSavings(true);
                             break;
 
-                        case YEARLY:
+                        case YEARLY: // Synergia: frecuencia en AÑOS naturales (1 anual, 2 bianual, 3 trianual, 5 quinquenal, 10 lotes)
                             scheduleBuilder = CalendarIntervalScheduleBuilder.calendarIntervalSchedule()
-                                    .withIntervalInDays(schedule.getFrequency())
+                                    .withIntervalInYears(schedule.getFrequency())
+                                    .inTimeZone(timeZone)
                                     .withMisfireHandlingInstructionFireAndProceed()
                                     .preserveHourOfDayAcrossDaylightSavings(true);
                             break;
