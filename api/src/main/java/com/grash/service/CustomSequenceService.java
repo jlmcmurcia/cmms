@@ -4,6 +4,8 @@ import com.grash.model.Company;
 import com.grash.model.CustomSequence;
 import com.grash.repository.CustomSequenceRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.EmptyResultDataAccessException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import jakarta.transaction.Transactional;
@@ -12,6 +14,7 @@ import jakarta.transaction.Transactional;
 @RequiredArgsConstructor
 public class CustomSequenceService {
     private final CustomSequenceRepository customSequenceRepository;
+    private final JdbcTemplate jdbcTemplate;
 
     public CustomSequence findByCompanyId(Long companyId) {
         return customSequenceRepository.findByCompanyId(companyId)
@@ -33,45 +36,41 @@ public class CustomSequenceService {
         return customSequence;
     }
 
-    @Transactional
+    /**
+     * Synergia 2026-12-16: incremento atómico en la base de datos.
+     * Antes se leía la entidad, se incrementaba en Java y se guardaba: con varias OTs creadas
+     * a la vez (Quartz a las 07:00) se perdían incrementos y se repetían los números WO.
+     * Un único UPDATE ... RETURNING no puede devolver el mismo valor a dos llamadas.
+     * Devuelve el valor anterior al incremento (misma semántica que getAndIncrement...()).
+     */
+    private Long next(String column, Company company) {
+        String sql = "UPDATE custom_sequence SET " + column + " = " + column + " + 1"
+                + " WHERE company_id = ? RETURNING " + column + " - 1";
+        try {
+            return jdbcTemplate.queryForObject(sql, Long.class, company.getId());
+        } catch (EmptyResultDataAccessException e) {
+            createCustomSequence(company);
+            return jdbcTemplate.queryForObject(sql, Long.class, company.getId());
+        }
+    }
+
     public Long getNextWorkOrderSequence(Company company) {
-        CustomSequence customSequence = getOrCreateCustomSequence(company);
-        Long nextSequence = customSequence.getAndIncrementWorkOrderSequence();
-        customSequenceRepository.save(customSequence);
-        return nextSequence;
+        return next("work_order_sequence", company);
     }
 
-
-    @Transactional
     public Long getNextAssetSequence(Company company) {
-        CustomSequence customSequence = getOrCreateCustomSequence(company);
-        Long nextSequence = customSequence.getAndIncrementAssetSequence();
-        customSequenceRepository.save(customSequence);
-        return nextSequence;
+        return next("asset_sequence", company);
     }
 
-    @Transactional
     public Long getNextPreventiveMaintenanceSequence(Company company) {
-        CustomSequence customSequence = getOrCreateCustomSequence(company);
-        Long nextSequence = customSequence.getAndIncrementPreventiveMaintenanceSequence();
-        customSequenceRepository.save(customSequence);
-        return nextSequence;
+        return next("preventive_maintenance_sequence", company);
     }
 
-    @Transactional
     public Long getNextLocationSequence(Company company) {
-        CustomSequence customSequence = getOrCreateCustomSequence(company);
-        Long nextSequence = customSequence.getAndIncrementLocationSequence();
-        customSequenceRepository.save(customSequence);
-        return nextSequence;
+        return next("location_sequence", company);
     }
 
-    @Transactional
     public Long getNextRequestSequence(Company company) {
-        CustomSequence customSequence = getOrCreateCustomSequence(company);
-        Long nextSequence = customSequence.getAndIncrementRequestSequence();
-        customSequenceRepository.save(customSequence);
-        return nextSequence;
+        return next("request_sequence", company);
     }
-
 }
