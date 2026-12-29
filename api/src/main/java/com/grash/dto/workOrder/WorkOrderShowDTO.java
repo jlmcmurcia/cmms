@@ -37,6 +37,8 @@ public class WorkOrderShowDTO extends WorkOrderBaseShowDTO {
     @Schema(description = "Current status of the work order")
     private Status status;
 
+    private long timerStatusRevision;
+
     @Schema(description = "Feedback or notes provided upon work order completion")
     private String feedback;
 
@@ -45,10 +47,5 @@ public class WorkOrderShowDTO extends WorkOrderBaseShowDTO {
 
     @Schema(description = "Custom identifier for the work order")
     private String customId;
-
-    // Compatibilidad con la app movil >= 1.0.49: exige este campo numerico para cambiar el estado.
-    // Este backend no versiona los cambios de estado, por lo que siempre devuelve 0.
-    @Schema(description = "Work order status revision expected by the mobile app")
-    private long timerStatusRevision;
 
 }

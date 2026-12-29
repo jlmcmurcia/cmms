@@ -127,7 +127,7 @@ public class AuthController {
 //    }
 
     @GetMapping("/activate-account")
-    public void activateAcount(
+    public void activateAccount(
             @Parameter(description = "Account activation token") @RequestParam String token,
             HttpServletResponse httpServletResponse
     ) {
@@ -188,9 +188,25 @@ public class AuthController {
 
     @PostMapping("/logout")
     @PreAuthorize("permitAll()")
-    public SuccessResponse logout(@Parameter(hidden = true) @CurrentUser User user) {
-        userService.invalidateSessions(user);
+    public SuccessResponse logout(@Parameter(hidden = true) @CurrentUser User user,
+                                  @Parameter(description = "Refresh token of the session to close")
+                                  @RequestBody(required = false) LogoutRequest logoutRequest) {
+        String refreshToken = logoutRequest == null ? null : logoutRequest.getRefreshToken();
+        if (refreshToken != null && !refreshToken.isBlank()) {
+            // Only close the session of the calling device; other devices stay signed in.
+            refreshTokenService.revoke(refreshToken, user);
+        } else {
+            // Legacy clients that don't send their refresh token: revoke everything.
+            userService.invalidateSessions(user);
+        }
         return new SuccessResponse(true, "Logged out successfully");
+    }
+
+    @PostMapping("/logout-all")
+    @PreAuthorize("permitAll()")
+    public SuccessResponse logoutAll(@Parameter(hidden = true) @CurrentUser User user) {
+        userService.invalidateSessions(user);
+        return new SuccessResponse(true, "Logged out from all devices successfully");
     }
 
     @PreAuthorize("permitAll()")
@@ -227,22 +243,23 @@ public class AuthController {
             @Parameter(description = "Target user ID to switch to") @RequestParam("id") Long id, @Parameter(hidden =
                     true) @CurrentUser User user
     ) {
+        CustomException accessDenied = new CustomException("Access denied", HttpStatus.FORBIDDEN);
         if (!user.getSuperAccountRelations().isEmpty()) {//user is superUser
             SuperAccountRelation superAccountRelation =
                     superAccountRelationRepository.findBySuperUser_IdAndChildUser_Id(user.getId(), id);
-            if (superAccountRelation == null) throw new CustomException("Access denied", HttpStatus.FORBIDDEN);
+            if (superAccountRelation == null) throw accessDenied;
             User childUser = userService.findById(id).get();
-            if (!childUser.isEnabled()) throw new CustomException("Access denied", HttpStatus.FORBIDDEN);
+            if (!childUser.isEnabled()) throw accessDenied;
             return AuthResponse.of(refreshTokenService.createTokenPair(childUser));
         } else if (user.getParentSuperAccount() != null) { //user is child
             SuperAccountRelation superAccountRelation =
                     superAccountRelationRepository.findBySuperUser_IdAndChildUser_Id(id, user.getId());
-            if (superAccountRelation == null) throw new CustomException("Access denied", HttpStatus.FORBIDDEN);
+            if (superAccountRelation == null) throw accessDenied;
             User superUser = userService.findById(id).get();
-            if (!superUser.isEnabled()) throw new CustomException("Access denied", HttpStatus.FORBIDDEN);
+            if (!superUser.isEnabled()) throw accessDenied;
             return AuthResponse.of(refreshTokenService.createTokenPair(superUser));
         }
-        throw new CustomException("Access denied", HttpStatus.FORBIDDEN);
+        throw accessDenied;
     }
 
     @PreAuthorize("permitAll()")

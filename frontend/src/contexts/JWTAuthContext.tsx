@@ -1,6 +1,10 @@
 import { createContext, FC, ReactNode, useEffect, useReducer } from 'react';
 import { OwnUser, UserResponseDTO } from 'src/models/user';
-import api, { authHeader, refreshAccessToken } from 'src/utils/api';
+import api, {
+  authHeader,
+  refreshAccessToken,
+  setSessionExpiredHandler
+} from 'src/utils/api';
 import { verify } from 'src/utils/jwt';
 import PropTypes from 'prop-types';
 import {
@@ -32,13 +36,13 @@ import Asset, { AssetDTO } from '../models/owns/asset';
 import Location from '../models/owns/location';
 import { useZendesk } from 'react-use-zendesk';
 import { UiConfiguration } from 'src/models/owns/uiConfiguration';
-import { googleTrackingId, IS_LOCALHOST } from '../config';
-import ReactGA from 'react-ga4';
-import { getLicenseValidity } from '../slices/license';
+import * as Sentry from '@sentry/react';
 import { fireGa4Event } from '../utils/overall';
 import { useUtmTracker } from '@nik0di3m/utm-tracker-hook';
 import { addDays } from 'date-fns';
 import { shutdown } from '@intercom/messenger-js-sdk';
+import Clarity from '@microsoft/clarity';
+import { clarityId, IS_LOCALHOST } from '../config';
 
 interface AuthState {
   isInitialized: boolean;
@@ -67,6 +71,7 @@ interface AuthContextValue extends AuthState {
   ) => Promise<void>;
   loginInternal: (accessToken: string, refreshToken: string) => void;
   logout: () => void;
+  logoutAll: () => Promise<void>;
   register: (
     values: any,
     invitationMode: boolean
@@ -493,6 +498,7 @@ const AuthContext = createContext<AuthContextValue>({
   login: () => Promise.resolve(),
   loginInternal: () => null,
   logout: () => Promise.resolve(),
+  logoutAll: () => Promise.resolve(),
   register: () => Promise.resolve({ success: false, message: null }),
   getInfos: () => Promise.resolve(),
   patchUserSettings: () => Promise.resolve(),
@@ -534,10 +540,6 @@ export const AuthProvider: FC<AuthProviderProps> = (props) => {
   const updateUserInfos = async () => {
     const user = await getUserInfos();
     setCompanyId(user.companyId);
-    const clarity = (window as any).clarity;
-    if (typeof clarity === 'function') {
-      clarity('identify', user.email);
-    }
     return user;
   };
   const setupUser = async (
@@ -548,6 +550,18 @@ export const AuthProvider: FC<AuthProviderProps> = (props) => {
       lng:
         user.language?.toLowerCase() ||
         companySettings.generalPreferences.language.toLowerCase()
+    });
+    if (clarityId)
+      Clarity.identify(
+        user.email,
+        undefined,
+        undefined,
+        user.firstName + ' ' + user.lastName
+      );
+    Sentry.setUser({
+      id: user.id,
+      email: user.email,
+      username: user.firstName + ' ' + user.lastName
     });
   };
   const getInfos = async (): Promise<void> => {
@@ -658,7 +672,7 @@ export const AuthProvider: FC<AuthProviderProps> = (props) => {
       .forEach((key) => localStorage.removeItem(key));
     return loginInternal(accessToken, refreshToken);
   };
-  const logout = async (): Promise<void> => {
+  const clearSession = () => {
     try {
       logoutZendesk();
     } catch (err) {
@@ -669,9 +683,23 @@ export const AuthProvider: FC<AuthProviderProps> = (props) => {
     } catch (err) {
       console.error(err);
     }
-    await api.post('auth/logout', {});
     setSession(null, null);
+    Sentry.setUser(null);
+    if (clarityId && !IS_LOCALHOST) Clarity.identify('');
     dispatch({ type: 'LOGOUT' });
+  };
+
+  const logout = async (): Promise<void> => {
+    // Send the refresh token so the server closes only this device's session.
+    await api.post('auth/logout', {
+      refreshToken: window.localStorage.getItem('refreshToken')
+    });
+    clearSession();
+  };
+
+  const logoutAll = async (): Promise<void> => {
+    await api.post('auth/logout-all', undefined);
+    clearSession();
   };
 
   const register = async (
@@ -839,7 +867,7 @@ export const AuthProvider: FC<AuthProviderProps> = (props) => {
   ): Promise<void> => {
     const generalPreferences = await api.patch<GeneralPreferences>(
       `general-preferences/${state.companySettings.generalPreferences.id}`,
-      { ...state.companySettings.generalPreferences, ...values }
+      values
     );
     dispatch({
       type: 'PATCH_GENERAL_PREFERENCES',
@@ -1112,6 +1140,19 @@ export const AuthProvider: FC<AuthProviderProps> = (props) => {
     getInfos();
   }, []);
 
+  useEffect(
+    () =>
+      // The session was revoked or expired and could not be refreshed (e.g. the
+      // user signed out on another device): clear it locally and go to login
+      // instead of leaving the user on a page where every request fails.
+      setSessionExpiredHandler(() => {
+        setSession(null, null);
+        Sentry.setUser(null);
+        dispatch({ type: 'LOGOUT' });
+      }),
+    []
+  );
+
   return (
     <AuthContext.Provider
       value={{
@@ -1119,6 +1160,7 @@ export const AuthProvider: FC<AuthProviderProps> = (props) => {
         method: 'JWT',
         login,
         logout,
+        logoutAll,
         register,
         getInfos,
         patchUser,

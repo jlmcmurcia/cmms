@@ -17,6 +17,7 @@
     "@fullcalendar/timegrid": "5.11.0",
     "@intercom/messenger-js-sdk": "^0.0.18",
     "@jackstenglein/mui-mentions": "^0.1.12",
+    "@microsoft/clarity": "^1.0.2",
     "@mui/core": "5.0.0-alpha.54",
     "@mui/icons-material": "5.8.2",
     "@mui/lab": "5.0.0-alpha.84",
@@ -29,6 +30,7 @@
     "@sentry/react": "^10.74.0",
     "@stomp/stompjs": "^7.0.0",
     "@tanstack/react-table": "^8.21.3",
+    "@tanstack/react-virtual": "3.13.12",
     "@types/check-types": "^7.3.4",
     "@types/nprogress": "0.2.0",
     "@types/numeral": "2.0.2",
@@ -123,6 +125,7 @@
   "scripts": {
     "start": "cross-env NODE_ENV=development runtime-env-cra --config-name=./public/runtime-env.js && react-app-rewired start --max_old_space_size=6096",
     "build": "react-app-rewired build",
+    "check:bundle": "node scripts/check-bundle.cjs",
     "eject": "react-scripts eject",
     "lint": "eslint .",
     "lint:fix": "eslint --fix",

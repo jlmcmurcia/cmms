@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { ExpoConfig, ConfigContext } from 'expo/config';
+import { execSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 
@@ -8,7 +9,19 @@ const clarityId = process.env.CLARITY_ID;
 const googleServicesPlist = process.env.GOOGLE_SERVICES_PLIST;
 const sentryDsn = process.env.SENTRY_DSN;
 const sentryEnvironment = process.env.SENTRY_ENVIRONMENT || 'production';
-const sentryRelease = process.env.SENTRY_RELEASE;
+let gitHash = process.env.EAS_BUILD_GIT_COMMIT_HASH?.slice(0, 7);
+if (!gitHash) {
+  try {
+    gitHash = execSync('git rev-parse --short HEAD', {
+      stdio: ['ignore', 'pipe', 'ignore']
+    })
+      .toString()
+      .trim();
+  } catch {
+    gitHash = 'no-vcs';
+  }
+}
+const sentryRelease = process.env.SENTRY_RELEASE || gitHash;
 
 const androidGoogleServicesPath = path.resolve(
   __dirname,
@@ -22,6 +35,15 @@ if (process.env.GOOGLE_SERVICES_BASE64) {
 }
 
 const plugins: ExpoConfig['plugins'] = [
+  ['expo-secure-store', { configureAndroidBackup: false }],
+  [
+    'expo-local-authentication',
+    {
+      faceIDPermission:
+        'Allow Atlas CMMS to use Face ID to unlock offline work on this device.'
+    }
+  ],
+  './plugins/withOfflineStorage',
   'react-native-nfc-manager',
   'expo-font',
   'expo-notifications',
@@ -65,7 +87,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   ...config,
   name: 'Atlas CMMS',
   slug: 'atlas-cmms',
-  version: '1.0.48',
+  version: '1.0.49',
   orientation: 'portrait',
   icon: './assets/images/icon.png',
   scheme: 'atlascmms',
@@ -86,7 +108,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   },
   ios: {
     bundleIdentifier: 'com.cmms.atlas',
-    buildNumber: '2',
+    buildNumber: '5',
     jsEngine: 'hermes',
     supportsTablet: false,
     runtimeVersion: 'appVersion',

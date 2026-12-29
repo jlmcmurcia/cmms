@@ -13,7 +13,6 @@ import org.hibernate.annotations.OnDeleteAction;
 import jakarta.persistence.*;
 import jakarta.validation.constraints.NotNull;
 
-import java.nio.charset.StandardCharsets;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
@@ -29,6 +28,15 @@ public class Labor extends Time {
     @GeneratedValue(strategy = GenerationType.AUTO)
     @Schema(description = "Unique identifier", accessMode = Schema.AccessMode.READ_ONLY)
     private Long id;
+
+    @Version
+    @Column(nullable = false)
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    private long version;
+
+    /** Identifies one running generation, not an interval history. */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    private UUID timerRunId;
 
     @ManyToOne(fetch = FetchType.LAZY)
     private User assignedTo;
@@ -93,25 +101,19 @@ public class Labor extends Time {
 
             // If there is an overlap with the previous labor
             if (previousEnd != null && currentStart.before(previousEnd)) {
-                // Calculate the duration considering overlap
-                totalDuration += (currentEnd.getTime() - previousEnd.getTime()) / 1000;
+                // Count only the part not already covered (nothing, if fully contained)
+                totalDuration += Math.max(0, (currentEnd.getTime() - previousEnd.getTime()) / 1000);
             } else {
                 // No overlap, add the duration of the current labor
                 totalDuration += labor.getDuration();
             }
 
             // Update previousEnd for the next iteration
-            previousEnd = currentEnd;
+            if (previousEnd == null || currentEnd.after(previousEnd)) previousEnd = currentEnd;
         }
 
         return totalDuration;
     }
-
-    // Compatibilidad con la app movil >= 1.0.49: identifica cada arranque del temporizador.
-    // Se calcula a partir del id y la hora de inicio; no se guarda en la base de datos.
-    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
-    public UUID getTimerRunId() {
-        if (id == null || startedAt == null) return null;
-        return UUID.nameUUIDFromBytes((id + ":" + startedAt.getTime()).getBytes(StandardCharsets.UTF_8));
-    }
 }
+
+

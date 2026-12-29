@@ -1,5 +1,6 @@
 package com.grash.service;
 
+import com.grash.aspect.TenantAspect;
 import com.grash.advancedsearch.FilterField;
 import com.grash.advancedsearch.SearchCriteria;
 import com.grash.advancedsearch.SpecificationBuilder;
@@ -34,6 +35,8 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestTemplate;
@@ -58,6 +61,8 @@ public class RequestService {
     private final MailServiceFactory mailServiceFactory;
     private final AssetService assetService;
     private final RequestPortalService requestPortalService;
+    private final TenantAspect tenantAspect;
+    private final LocationFilterService locationFilterService;
     private WorkflowService workflowService;
 
     @Value("${frontend.url}")
@@ -210,6 +215,7 @@ public class RequestService {
     }
 
     public Page<Request> findBySearchCriteria(SearchCriteria searchCriteria) {
+        locationFilterService.expandLocationFilters(searchCriteria);
         SpecificationBuilder<Request> builder = new SpecificationBuilder<>();
         SearchCriteria searchCriteriaClone = searchCriteria.clone();
 
@@ -327,13 +333,28 @@ public class RequestService {
         if (optionalRequestPortal.isEmpty()) {
             throw new CustomException("Request portal not found", HttpStatus.NOT_FOUND);
         }
+        requestReq.setId(null);
         RequestPortal requestPortal = optionalRequestPortal.get();
-        Request createdRequest = create(requestReq, requestPortal.getCompany(), requestPortal);
-        onRequestCreation(createdRequest, requestPortal.getCompany(),
+        Company company = requestPortal.getCompany();
+        validateRequestAgainstCompany(requestReq, company);
+        Request createdRequest = create(requestReq, company, requestPortal);
+        onRequestCreation(createdRequest, company,
                 requestReq.getContact() == null || requestReq.getContact().isBlank() ? messageSource.getMessage(
                         "someone", null
-                        , Helper.getLocale(requestPortal.getCompany())) : requestReq.getContact());
+                        , Helper.getLocale(company)) : requestReq.getContact());
         return createdRequest;
+    }
+
+    private void validateRequestAgainstCompany(Request request, Company company) {
+        User companyUser = userService.findCompanyOwner(company.getId()).orElseThrow(() -> new CustomException(
+                "Company owner not found", HttpStatus.NOT_FOUND));
+        Authentication previousAuthentication = SecurityContextHolder.getContext().getAuthentication();
+        try {
+            Helper.setCurrentUser(companyUser);
+            tenantAspect.validateObject(request);
+        } finally {
+            SecurityContextHolder.getContext().setAuthentication(previousAuthentication);
+        }
     }
 
     @Transactional
@@ -352,19 +373,39 @@ public class RequestService {
 
     @Transactional
     public WorkOrder approve(Long id, RequestApproveDTO requestApproveDTO, User user) {
-        Optional<Request> optionalRequest = requestRepository.findById(id);
         if (!(user.getRole().getViewPermissions().contains(PermissionEntity.SETTINGS) || user.getRole().getCode().equals(RoleCode.LIMITED_ADMIN))) {
             throw new CustomException("Forbidden", HttpStatus.FORBIDDEN);
         }
+        return approveInternal(id, requestApproveDTO, user, true);
+    }
+
+    @Transactional
+    public WorkOrder approveFromWorkflow(Long id, RequestApproveDTO requestApproveDTO, User user) {
+        return approveInternal(id, requestApproveDTO, user, false);
+    }
+
+    private WorkOrder approveInternal(Long id, RequestApproveDTO requestApproveDTO, User user, boolean runWorkflows) {
+        Optional<Request> optionalRequest = requestRepository.findByIdForUpdate(id);
         if (optionalRequest.isPresent()) {
             Request savedRequest = optionalRequest.get();
             if (savedRequest.getWorkOrder() != null) {
+                if (!runWorkflows) {
+                    return savedRequest.getWorkOrder();
+                }
                 throw new CustomException("Request is already approved", HttpStatus.NOT_ACCEPTABLE);
             }
-            Collection<Workflow> workflows =
-                    workflowService.findByMainConditionAndCompany(WFMainCondition.REQUEST_APPROVED,
-                            user.getCompany().getId());
-            workflows.forEach(workflow -> workflowService.runRequest(workflow, savedRequest));
+            if (savedRequest.isCancelled()) {
+                throw new CustomException("Request is cancelled", HttpStatus.NOT_ACCEPTABLE);
+            }
+            if (runWorkflows) {
+                Collection<Workflow> workflows =
+                        workflowService.findByMainConditionAndCompany(WFMainCondition.REQUEST_APPROVED,
+                                user.getCompany().getId());
+                workflows.forEach(workflow -> workflowService.runRequest(workflow, savedRequest));
+                if (savedRequest.getWorkOrder() != null) {
+                    return savedRequest.getWorkOrder();
+                }
+            }
 
             WorkOrder createdWorkOrder = createWorkOrderFromRequest(savedRequest, user);
             if (savedRequest.getAsset() != null && requestApproveDTO.getAssetStatus() != null) {
@@ -388,8 +429,10 @@ public class RequestService {
                             .filter(user1 -> user1.isEnabled() && user1.getUserSettings().isEmailNotified()).collect(Collectors.toList());
             String title = messageSource.getMessage("request_approved", null, Helper.getLocale(user));
 
-            if (savedRequest.getCreatedBy() != null) {
-                User requester = userService.findById(savedRequest.getCreatedBy()).get();
+            Optional<User> optionalRequester = savedRequest.getCreatedBy() == null ? Optional.empty() :
+                    userService.findById(savedRequest.getCreatedBy());
+            if (optionalRequester.isPresent()) {
+                User requester = optionalRequester.get();
                 String message = messageSource.getMessage("request_approved_description",
                         new Object[]{savedRequest.getTitle()}, Helper.getLocale(user));
                 notificationService.createMultiple(Collections.singletonList(new Notification(message, requester,
@@ -416,14 +459,17 @@ public class RequestService {
 
     @Transactional
     public Request cancel(Long id, String reason, User user) {
-        Optional<Request> optionalRequest = requestRepository.findById(id);
         if (!(user.getRole().getViewPermissions().contains(PermissionEntity.SETTINGS) || user.getRole().getCode().equals(RoleCode.LIMITED_ADMIN))) {
             throw new CustomException("Forbidden", HttpStatus.FORBIDDEN);
         }
+        Optional<Request> optionalRequest = requestRepository.findByIdForUpdate(id);
         if (optionalRequest.isPresent()) {
             Request savedRequest = optionalRequest.get();
             if (savedRequest.getWorkOrder() != null) {
                 throw new CustomException("Request is already approved", HttpStatus.NOT_ACCEPTABLE);
+            }
+            if (savedRequest.isCancelled()) {
+                throw new CustomException("Request is already cancelled", HttpStatus.NOT_ACCEPTABLE);
             }
             if (reason == null || reason.trim().isEmpty())
                 throw new CustomException("Please give a reason", HttpStatus.NOT_ACCEPTABLE);
@@ -450,8 +496,10 @@ public class RequestService {
                     userService.findByCompany(user.getCompany().getId()).stream().filter(user1 -> user1.getRole().getCode().equals(RoleCode.LIMITED_ADMIN))
                             .filter(user1 -> user1.isEnabled() && user1.getUserSettings().isEmailNotified()).collect(Collectors.toList());
 
-            if (savedRequest.getCreatedBy() != null) {
-                User requester = userService.findById(savedRequest.getCreatedBy()).get();
+            Optional<User> optionalRequester = savedRequest.getCreatedBy() == null ? Optional.empty() :
+                    userService.findById(savedRequest.getCreatedBy());
+            if (optionalRequester.isPresent()) {
+                User requester = optionalRequester.get();
 
                 String message = messageSource.getMessage("request_rejected_description",
                         new Object[]{savedRequest.getTitle()}, Helper.getLocale(user));

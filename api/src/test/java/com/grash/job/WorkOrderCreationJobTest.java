@@ -1,7 +1,9 @@
 package com.grash.job;
 
+import com.grash.exception.CustomException;
 import com.grash.model.PreventiveMaintenance;
 import com.grash.model.Schedule;
+import com.grash.model.WorkOrder;
 import com.grash.repository.ScheduleRepository;
 import com.grash.service.PreventiveMaintenanceService;
 import com.grash.service.ScheduleService;
@@ -13,7 +15,9 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.quartz.JobDataMap;
 import org.quartz.JobExecutionContext;
+import org.springframework.http.HttpStatus;
 
+import java.util.Date;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -75,6 +79,17 @@ class WorkOrderCreationJobTest {
     }
 
     @Test
+    void endedSchedule_returnsWithoutCreatingWorkOrder() {
+        // e.g. a completion-based job scheduled before the end date was moved earlier
+        schedule.setEndsOn(new Date(System.currentTimeMillis() - 60_000));
+        when(scheduleRepository.findById(1L)).thenReturn(Optional.of(schedule));
+
+        assertDoesNotThrow(() -> workOrderCreationJob.executeInternal(contextWithScheduleId(1L)));
+
+        verify(preventiveMaintenanceService, never()).createWorkOrderFromPreventiveMaintenance(any());
+    }
+
+    @Test
     void weeklyShouldNotRun_returnsWithoutCreatingWorkOrder() {
         when(scheduleRepository.findById(1L)).thenReturn(Optional.of(schedule));
         when(scheduleService.checkIfWeeklyShouldRun(schedule)).thenReturn(false);
@@ -88,8 +103,24 @@ class WorkOrderCreationJobTest {
     void validSchedule_createsWorkOrderFromPreventiveMaintenance() {
         when(scheduleRepository.findById(1L)).thenReturn(Optional.of(schedule));
         when(scheduleService.checkIfWeeklyShouldRun(schedule)).thenReturn(true);
+        WorkOrder workOrder = new WorkOrder();
+        workOrder.setCustomId("WO000042");
+        when(preventiveMaintenanceService.createWorkOrderFromPreventiveMaintenance(any()))
+                .thenReturn(workOrder);
 
         assertDoesNotThrow(() -> workOrderCreationJob.executeInternal(contextWithScheduleId(1L)));
+
+        verify(preventiveMaintenanceService).createWorkOrderFromPreventiveMaintenance(schedule.getPreventiveMaintenance());
+    }
+
+    @Test
+    void workOrderCreationFails_rethrowsSoTheTransactionIsRolledBack() {
+        when(scheduleRepository.findById(1L)).thenReturn(Optional.of(schedule));
+        when(scheduleService.checkIfWeeklyShouldRun(schedule)).thenReturn(true);
+        when(preventiveMaintenanceService.createWorkOrderFromPreventiveMaintenance(any()))
+                .thenThrow(new CustomException("You need a license to add a new work order.", HttpStatus.FORBIDDEN));
+
+        assertThrows(CustomException.class, () -> workOrderCreationJob.executeInternal(contextWithScheduleId(1L)));
 
         verify(preventiveMaintenanceService).createWorkOrderFromPreventiveMaintenance(schedule.getPreventiveMaintenance());
     }

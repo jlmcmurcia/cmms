@@ -276,9 +276,12 @@ class AssetServiceTest {
         @Test
         void withParentAndHierarchyEntitlement_savesChild() {
             Asset asset = buildAsset(1L);
-            asset.setParentAsset(buildAsset(2L));
+            Asset parent = buildAsset(2L);
+            asset.setParentAsset(parent);
+            asset.setLocation(null);
             stubAssetLimit(false, false);
             when(licenseService.hasEntitlement(LicenseEntitlement.ASSET_HIERARCHY)).thenReturn(true);
+            when(assetRepository.findById(2L)).thenReturn(Optional.of(parent));
             stubCreatePipeline(7L);
 
             Asset result = assetService.create(asset, user);
@@ -346,6 +349,63 @@ class AssetServiceTest {
             assetService.create(dto, user);
 
             verify(customFieldValueService, never()).setCustomFields(any(), any(), any(), any(), any(), any());
+        }
+
+        @Test
+        void withParentAndNullLocation_copiesLocationFromParent() {
+            Asset asset = buildAsset(1L);
+            Asset parent = buildAsset(2L);
+            Location parentLocation = new Location();
+            parentLocation.setId(10L);
+            parent.setLocation(parentLocation);
+            asset.setParentAsset(parent);
+            asset.setLocation(null);
+            stubAssetLimit(false, false);
+            when(licenseService.hasEntitlement(LicenseEntitlement.ASSET_HIERARCHY)).thenReturn(true);
+            when(assetRepository.findById(2L)).thenReturn(Optional.of(parent));
+            stubCreatePipeline(1L);
+
+            Asset result = assetService.create(asset, user);
+
+            assertSame(parentLocation, result.getLocation());
+            verify(assetRepository).findById(2L);
+        }
+
+        @Test
+        void withParentAndExistingLocation_doesNotOverwriteLocation() {
+            Asset asset = buildAsset(1L);
+            Asset parent = buildAsset(2L);
+            Location existingLocation = new Location();
+            existingLocation.setId(20L);
+            Location parentLocation = new Location();
+            parentLocation.setId(30L);
+            parent.setLocation(parentLocation);
+            asset.setParentAsset(parent);
+            asset.setLocation(existingLocation);
+            stubAssetLimit(false, false);
+            when(licenseService.hasEntitlement(LicenseEntitlement.ASSET_HIERARCHY)).thenReturn(true);
+            stubCreatePipeline(1L);
+
+            Asset result = assetService.create(asset, user);
+
+            assertSame(existingLocation, result.getLocation());
+            verify(assetRepository, never()).findById(2L);
+        }
+
+        @Test
+        void withParentNotFoundInRepository_throwsNotFound() {
+            Asset asset = buildAsset(1L);
+            Asset parent = buildAsset(2L);
+            asset.setParentAsset(parent);
+            asset.setLocation(null);
+            stubAssetLimit(false, false);
+            when(licenseService.hasEntitlement(LicenseEntitlement.ASSET_HIERARCHY)).thenReturn(true);
+            when(assetRepository.findById(2L)).thenReturn(Optional.empty());
+
+            CustomException ex = assertThrows(CustomException.class, () -> assetService.create(asset, user));
+
+            assertEquals(HttpStatus.NOT_FOUND, ex.getHttpStatus());
+            verify(assetRepository, never()).saveAndFlush(any());
         }
 
         @Test
@@ -829,7 +889,7 @@ class AssetServiceTest {
         @Test
         void rootIdForClient_returnsTopLevelAssets() {
             Asset asset = buildAsset(1L);
-            when(assetRepository.findByCompany_IdAndParentAssetIsNull(1L, Pageable.unpaged()))
+            when(assetRepository.findVisibleTreeAssets(1L, 0L, user.getId(), true, Pageable.unpaged()))
                     .thenReturn(new PageImpl<>(Collections.singletonList(asset)));
 
             List<Asset> result = assetService.findChildren(0L, user, Pageable.unpaged());
@@ -852,7 +912,7 @@ class AssetServiceTest {
             Asset asset = buildAsset(5L);
             Asset child = buildAsset(6L);
             when(assetRepository.findById(5L)).thenReturn(Optional.of(asset));
-            when(assetRepository.findByParentAsset_Id(5L, Pageable.unpaged()))
+            when(assetRepository.findVisibleTreeAssets(1L, 5L, user.getId(), true, Pageable.unpaged()))
                     .thenReturn(new PageImpl<>(Collections.singletonList(child)));
 
             List<Asset> result = assetService.findChildren(5L, user, Pageable.unpaged());
@@ -1626,7 +1686,7 @@ class AssetServiceTest {
         @Test
         void rootIdForClient_returnsTopLevelAssets() {
             Asset asset = buildAsset(1L);
-            when(assetRepository.findByCompany_IdAndParentAssetIsNull(1L, Pageable.unpaged()))
+            when(assetRepository.findVisibleTreeAssets(1L, 0L, user.getId(), true, Pageable.unpaged()))
                     .thenReturn(new PageImpl<>(Collections.singletonList(asset)));
 
             Page<Asset> result = assetService.findChildrenPaginated(0L, user, Pageable.unpaged());
@@ -1649,12 +1709,28 @@ class AssetServiceTest {
             Asset asset = buildAsset(5L);
             Asset child = buildAsset(6L);
             when(assetRepository.findById(5L)).thenReturn(Optional.of(asset));
-            when(assetRepository.findByParentAsset_Id(5L, Pageable.unpaged()))
+            when(assetRepository.findVisibleTreeAssets(1L, 5L, user.getId(), true, Pageable.unpaged()))
                     .thenReturn(new PageImpl<>(Collections.singletonList(child)));
 
             Page<Asset> result = assetService.findChildrenPaginated(5L, user, Pageable.unpaged());
 
             assertEquals(Collections.singletonList(child), result.getContent());
+        }
+
+        @Test
+        void invisibleParent_throwsForbiddenWithoutQueryingChildren() {
+            Role viewOnly = restrictedRole();
+            viewOnly.getViewPermissions().add(PermissionEntity.ASSETS);
+            user.setRole(viewOnly);
+            Asset parent = buildAsset(5L);
+            parent.setCreatedBy(99L);
+            when(assetRepository.findById(5L)).thenReturn(Optional.of(parent));
+
+            CustomException ex = assertThrows(CustomException.class,
+                    () -> assetService.findChildrenPaginated(5L, user, Pageable.unpaged()));
+
+            assertEquals(HttpStatus.FORBIDDEN, ex.getHttpStatus());
+            verifyNoMoreInteractions(assetRepository);
         }
     }
 
