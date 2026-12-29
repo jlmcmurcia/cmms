@@ -13,9 +13,11 @@ import org.hibernate.annotations.OnDeleteAction;
 import jakarta.persistence.*;
 import jakarta.validation.constraints.NotNull;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 @Entity
@@ -104,6 +106,12 @@ public class Labor extends Time {
 
         return totalDuration;
     }
+
+    // Compatibilidad con la app movil >= 1.0.49: identifica cada arranque del temporizador.
+    // Se calcula a partir del id y la hora de inicio; no se guarda en la base de datos.
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public UUID getTimerRunId() {
+        if (id == null || startedAt == null) return null;
+        return UUID.nameUUIDFromBytes((id + ":" + startedAt.getTime()).getBytes(StandardCharsets.UTF_8));
+    }
 }
-
-
